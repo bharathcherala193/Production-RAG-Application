@@ -17,6 +17,8 @@ The full index contains **32,205 passages from 510 CUAD contracts**. On a separa
 > **[1] Airspan Distributor Agreement, section 13.1**  
 > “This Agreement shall remain in effect for sixty (60) months from the Effective Date (the "Initial Term").”
 
+Available in three ways: a **Streamlit UI**, a **one-command Docker deployment**, and as an **MCP server** you can call directly from Claude Desktop or any other MCP client.
+
 ## Architecture
 
 ```text
