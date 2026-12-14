@@ -7,3 +7,4 @@ CUAD_v1/
 data/
 claude_desktop_config.json
 .env
+chroma_db_backup_*/
