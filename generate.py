@@ -59,7 +59,8 @@ def format_context(docs: list[Document]) -> str:
     return "\n\n".join(lines)
 
 
-def answer_question(llm: ChatOllama, reranker: CrossEncoder, retriever, question: str, top_k: int = 5) -> str:
+def answer_with_sources(llm: ChatOllama, reranker: CrossEncoder, retriever, question: str, top_k: int = 5) -> tuple[str, list[Document]]:
+    """Generate an answer and return the ordered passages that were sent to the model."""
     candidates = retriever.invoke(question)
     top_docs = rerank(reranker, question, candidates, top_k=top_k)
 
@@ -71,13 +72,12 @@ def answer_question(llm: ChatOllama, reranker: CrossEncoder, retriever, question
 
     response = llm.invoke(messages)
 
-    # Print the source map alongside the answer so you can manually verify
-    # every citation the model made actually points to a real chunk.
-    print("\n--- Sources ---")
-    for i, doc in enumerate(top_docs, start=1):
-        print(f"  [{i}] {doc.metadata.get('contract')}")
+    return response.content, top_docs
 
-    return response.content
+
+def answer_question(llm: ChatOllama, reranker: CrossEncoder, retriever, question: str, top_k: int = 5) -> str:
+    answer, _ = answer_with_sources(llm, reranker, retriever, question, top_k)
+    return answer
 
 
 def demo():
@@ -91,7 +91,9 @@ def demo():
     ]
     for q in questions:
         print(f"\n{'=' * 60}\nQuestion: {q}\n{'=' * 60}")
-        answer = answer_question(llm, reranker, retriever, q)
+        answer, sources = answer_with_sources(llm, reranker, retriever, q)
+        for i, doc in enumerate(sources, start=1):
+            print(f"[{i}] {doc.metadata.get('contract')}")
         print(f"\nAnswer:\n{answer}")
 
 

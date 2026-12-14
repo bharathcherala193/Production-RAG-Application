@@ -1,4 +1,7 @@
+import argparse
+import ast
 import hashlib
+import unicodedata
 from pathlib import Path
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -17,23 +20,34 @@ MAX_CONTRACTS = None
 EMBED_BATCH_SIZE = 64  
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  
 CATEGORY_COLUMNS = [
-    "Governing Law", "Termination For Convenience", "Non-Compete",
-    "Confidentiality", "Indemnification", "Cap On Liability",]
+    "Governing Law", "Termination For Convenience", "Non-Compete", "Cap On Liability",
+]
+
+
+def contract_key(filename: str) -> str:
+    stem = unicodedata.normalize("NFC", Path(filename).stem)
+    return stem.replace("&", "_").replace("'", "_").rstrip(" -").casefold()
+
 
 def load_labeled_clauses(csv_path: Path) -> dict[str, list[dict]]:
-    df = pd.read_csv(csv_path)
-    clauses_by_contract: dict[str, list[dict]] = {}
-
+    df = pd.read_csv(csv_path, keep_default_na=False)
+    clauses_by_contract = {}
     for _, row in df.iterrows():
-        filename = row["Filename"]
-        clauses_by_contract.setdefault(filename, [])
+        key = contract_key(row["Filename"])
+        if key in clauses_by_contract:
+            raise ValueError(f"Ambiguous CUAD filename: {row['Filename']}")
+        clauses = []
         for category in CATEGORY_COLUMNS:
-            text = row.get(category)
-            if isinstance(text, str) and text.strip():
-                clauses_by_contract[filename].append(
-                    {"category": category, "text": text.strip()}
-                )
+            raw = row[category].strip()
+            if not raw:
+                continue
+            excerpts = ast.literal_eval(raw)
+            if not isinstance(excerpts, list) or not all(isinstance(t, str) for t in excerpts):
+                raise ValueError(f"Invalid clause list for {row['Filename']} / {category}")
+            clauses.extend({"category": category, "text": t.strip()} for t in excerpts if t.strip())
+        clauses_by_contract[key] = clauses
     return clauses_by_contract
+
 
 def chunk_contract(contract_text: str, filename: str, labeled_clauses: list[dict]) -> list[Document]:
     docs: list[Document] = []
@@ -85,17 +99,23 @@ def make_doc_id(doc: Document) -> str:
     return hashlib.md5(key.encode("utf-8")).hexdigest()
 
 
-def build_index() -> Chroma:
+def build_index(*, check_only: bool = False) -> Chroma | None:
     labeled_clauses_by_contract = load_labeled_clauses(CUAD_CSV)
 
     txt_files = sorted(CUAD_TXT_DIR.glob("*.txt"))
+    if not txt_files:
+        raise ValueError(f"No contract texts in {CUAD_TXT_DIR}")
+    keys = [contract_key(p.name) for p in txt_files]
+    if len(keys) != len(set(keys)):
+        raise ValueError("Ambiguous normalized filenames in text corpus")
+    print(f"Matched {sum(k in labeled_clauses_by_contract for k in keys)}/{len(keys)} text files to CSV rows")
     if MAX_CONTRACTS is not None:
         txt_files = txt_files[:MAX_CONTRACTS]
 
     all_docs: list[Document] = []
     for txt_file in txt_files:
         contract_text = txt_file.read_text(encoding="utf-8", errors="ignore")
-        labeled = labeled_clauses_by_contract.get(txt_file.name, [])
+        labeled = labeled_clauses_by_contract.get(contract_key(txt_file.name), [])
         all_docs.extend(chunk_contract(contract_text, txt_file.name, labeled))
 
     all_docs = [d for d in all_docs if d.page_content.strip()]
@@ -112,6 +132,11 @@ def build_index() -> Chroma:
     all_docs, all_ids = deduped_docs, deduped_ids
 
     print(f"Built {len(all_docs)} unique chunks from {len(txt_files)} contracts ({dropped} exact duplicates dropped)")
+
+    count = sum(doc.metadata["source_type"] == "labeled_clause" for doc in all_docs)
+    print(f"Prepared {count} distinct labeled chunks")
+    if check_only:
+        return None
 
     print(f"Loading local embedding model ({EMBEDDING_MODEL})... (downloads once, then cached)")
     embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
@@ -134,7 +159,7 @@ def build_index() -> Chroma:
 def sanity_check(vectorstore: Chroma):
     queries = [
         "What is the governing law clause?",
-        "Is there a nongit -compete restriction?",
+        "Is there a non-compete restriction?",
     ]
     for q in queries:
         print(f"\nQuery: {q}")
@@ -143,6 +168,9 @@ def sanity_check(vectorstore: Chroma):
             print(f"  [{r.metadata.get('clause_category')}] {r.metadata.get('contract')} -> {r.page_content[:120]}...")
 
 if __name__ == "__main__":
-    vectorstore = build_index()
-    sanity_check(vectorstore)
-    
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check-only", action="store_true", help="Check chunking without writing a database")
+    args = parser.parse_args()
+    vectorstore = build_index(check_only=args.check_only)
+    if vectorstore is not None:
+        sanity_check(vectorstore)

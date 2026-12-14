@@ -1,120 +1,265 @@
 # Ask My Docs — Production RAG over Legal Contracts
-  [▶ Demo](https://drive.google.com/file/d/1S834Bga_8R2A6KDMbkVFhmZ3A75v7Mlg/view?usp=drive_link).
-  
-![CI](https://github.com/bharathcherala193/Production-RAG-Application/actions/workflows/ci-eval.yml/badge.svg
 
-A domain-specific question-answering system over the [CUAD](https://www.atticusprojectai.org/cuad) legal contracts dataset (510 real commercial contracts), built to demonstrate the full shape of a production RAG pipeline — not just a basic chatbot demo.
+[▶ Demo](https://drive.google.com/file/d/1S834Bga_8R2A6KDMbkVFhmZ3A75v7Mlg/view?usp=drive_link) · [Benchmark questions](benchmark/questions.jsonl) · [Retrieval results](retrieval-results.json)
 
-Ask a question like *"Is there a non-compete restriction?"* and get an answer grounded in, and cited to, the actual retrieved contract text — with an automated evaluation pipeline that gates on answer quality.
+[![CI](https://github.com/bharathcherala193/Production-RAG-Application/actions/workflows/ci-eval.yml/badge.svg)](https://github.com/bharathcherala193/Production-RAG-Application/actions/workflows/ci-eval.yml)
+
+Ask My Docs answers questions about commercial contracts using local retrieval-augmented generation (RAG). Open a numbered citation in Streamlit to inspect the exact passage that Llama 3.1 8B received. Developers can also search contracts and request answers through two Model Context Protocol (MCP) tools.
+
+The full index contains **32,205 passages from 510 CUAD contracts**. On a separate 102-contract benchmark, reranking raised the top-five evidence hit rate from **50% to 67.5%**.
+
+> **Question**  
+> Under Airspan’s March 2000 distributor agreement, how long is the initial term?
+>
+> **Answer**  
+> The initial term is **60 months** from the effective date. [1]
+>
+> **[1] Airspan Distributor Agreement, section 13.1**  
+> “This Agreement shall remain in effect for sixty (60) months from the Effective Date (the "Initial Term").”
 
 ## Architecture
 
+```text
+                                 User Question
+                                       │
+                                       ▼
+                     ┌───────────────────────────────────┐
+                     │          Hybrid Retrieval         │
+                     │    BM25 + Chroma vector search    │
+                     │   Up to 20 results per retriever  │
+                     │      Equal-weight rank fusion     │
+                     └───────────────────────────────────┘
+                                       │
+                                       ▼
+                     ┌───────────────────────────────────┐
+                     │      Cross-Encoder Reranking      │
+                     │       ms-marco-MiniLM-L-6-v2      │
+                     │     Top 5 passages by default     │
+                     └───────────────────────────────────┘
+                                       │
+                                       ▼
+                     ┌───────────────────────────────────┐
+                     │     Generation with citations     │
+                     │      Llama 3.1 8B via Ollama      │
+                     │  Answer with references [1], [2]  │
+                     └───────────────────────────────────┘
+                                       │
+                                       ▼
+                                Answer + Sources
+                                       │
+            ┌──────────────────────────┼──────────────────────────┐
+            ▼                          ▼                          ▼
+┌───────────────────────┐  ┌───────────────────────┐  ┌───────────────────────┐
+│    Ragas Evaluation   │  │      Streamlit UI     │  │       MCP Server      │
+│      Faithfulness     │  │         app.py        │  │     mcp_server.py     │
+│    Answer relevancy   │  │   Expandable sources  │  │     Claude Desktop    │
+└───────────────────────┘  └───────────────────────┘  └───────────────────────┘
+            │
+            ▼
+┌───────────────────────┐
+│        CI Gate        │
+│     GitHub Actions    │
+│  4 fixture questions  │
+└───────────────────────┘
+```
 
-                          User Question
-                                │
-                                ▼
-                  ┌──────────────────────────┐
-                  │   Hybrid Retrieval        │
-                  │   BM25 (keyword) +        │
-                  │   Vector Search (Chroma)  │
-                  │   → top 20 candidates     │
-                  └────────────┬─────────────┘
-                               │
-                               ▼
-                  ┌──────────────────────────┐
-                  │   Cross-Encoder Rerank    │
-                  │   ms-marco-MiniLM-L-6-v2  │
-                  │   → top 5 candidates      │
-                  └────────────┬─────────────┘
-                               │
-                               ▼
-                  ┌──────────────────────────┐
-                  │  Citation-Enforced        │
-                  │  Generation               │
-                  │  Llama 3.1 8B (Ollama)    │
-                  │  → answer + [1][2] cites  │
-                  └────────────┬─────────────┘
-                               │
-                               ▼
-                      Answer + Sources
-                               │
-                ┌──────────────┴──────────────┐
-                ▼                              ▼
-      ┌───────────────────┐         ┌───────────────────┐
-      │  Ragas Evaluation  │         │   Streamlit UI     │
-      │  Faithfulness +    │         │   (app.py)          │
-      │  Answer Relevancy  │         └───────────────────┘
-      └─────────┬─────────┘
-                │
-                ▼
-      ┌───────────────────┐
-      │  CI Gate           │
-      │  GitHub Actions —   │
-      │  fails build if     │
-      │  scores drop        │
-      └───────────────────┘
+The diagram shows the default question-answering flow. Streamlit, MCP and Ragas run independently. The MCP search tool stops after reranking. The CI job runs the pipeline on four fixtures and passes four excerpts to the model.
 
-
-      
 ## What it does
 
-- **Hybrid retrieval** — combines BM25 keyword search and vector similarity search, so exact terms/numbers and paraphrased questions are both handled well.
-- **Cross-encoder reranking** — re-scores retrieved candidates by reading the query and each candidate together, catching relevance that first-pass retrieval misses.
-- **Citation-enforced generation** — every answer cites the excerpt it came from, and the model is instructed to say "I don't know" rather than guess when the context doesn't support an answer.
-- **Automated evaluation** — [Ragas](https://github.com/explodinggpt/ragas) measures faithfulness (is the answer grounded in context?) and answer relevancy (does it actually answer the question?) across a test question set.
-- **CI-gated** — a GitHub Actions workflow runs the evaluation pipeline on every push and fails the build if quality drops below threshold.
-
-Runs **entirely locally and free** — no API keys, no usage limits. Embeddings and reranking use `sentence-transformers`; generation and judging use local LLMs via [Ollama](https://ollama.com).
+1. **Retrieve.** BM25 finds matching terms. Chroma searches embeddings from `sentence-transformers/all-MiniLM-L6-v2`. Each retriever requests 20 candidates, so the fused list can exceed 20 passages.
+2. **Rerank.** The [cross-encoder](rerank.py) scores each question–passage pair with `cross-encoder/ms-marco-MiniLM-L-6-v2` and selects the five highest-scoring passages by default.
+3. **Answer and inspect.** [Generation](generate.py) numbers the passages and asks the model to cite its sources or report insufficient evidence. The [app](app.py) and evaluation scripts reuse the ordered passages returned with the answer. Citation numbers are generated by the model, so readers can check each claim against the displayed text.
 
 ## Results
 
-| Metric | Before tuning | After tuning |
-|---|---|---|
-| Faithfulness (avg) | 0.77-0.82 | **1.00** |
-| Answer relevancy (avg) | 0.56-0.72 (inconsistent) | **0.71** (stable) |
+### Retrieval benchmark
 
-Improved by diagnosing two specific failure patterns: a weak generation model producing vague, uncited answers, and a prompt style that caused the model to make unverifiable "this excerpt doesn't apply" claims. Fixed by switching to a larger local model for generation and tightening the prompt to answer directly from only the relevant retrieved excerpts.
+On 40 answerable questions, **cross-encoder reranking raised the top-five evidence hit rate from 50% to 67.5%** over hybrid search alone. That is a net gain of seven hits for about 62 ms of additional median retrieval time.
+
+| Retrieval method | Evidence in top 5 | Hit rate | Median | p95 |
+|---|---:|---:|---:|---:|
+| Vector search | 21/40 | 52.5% | 8.9 ms | 10.4 ms |
+| BM25 + vector search | 20/40 | 50.0% | 32.4 ms | 42.7 ms |
+| BM25 + vector search + cross-encoder | **27/40** | **67.5%** | 94.6 ms | 109.9 ms |
+
+The [benchmark](benchmark/run.py) searches **5,716 passages from 102 contracts** in the CUAD test split. The 50 questions cover 10 named agreements. The remaining 92 agreements provide competing passages. The index uses raw contract text, with reference labels reserved for scoring.
+
+A hit requires a single top-five passage from the correct contract to contain the selected evidence after case and whitespace normalization. This strict rule can miss equivalent wording or evidence split across passages. The 10 questions without supporting evidence are reserved for abstention checks. Latencies cover all 50 searches after warm-up and exclude indexing and answer generation. These measurements come from one local run.
+
+### Two cases worth inspecting
+
+| Case | What happened |
+|---|---|
+| **CUAD-008 · Centrack** | Both first-stage searches missed the 30-day notice clause in their top five. Reranking brought it into the top five. |
+| **CUAD-031 · Vapotherm** | Hybrid search found the automatic one-year renewal clause. Reranking pushed it out of the top five. |
+
+Use the case IDs to compare the passages returned by each method in [the saved run](retrieval-results.json). The benchmark measures evidence retrieval. Checking whether the model uses that evidence correctly is a separate evaluation.
+
+### Earlier Ragas evaluation
+
+An exploratory run on eight questions measured how closely the answers followed the retrieved text and how directly they addressed the questions.
+
+| Mean score | Before tuning | After tuning |
+|---|---:|---:|
+| Faithfulness | 0.77–0.82 | 1.00 |
+| Answer relevancy | 0.56–0.72 | 0.71 |
+
+The earlier model sometimes gave vague answers or discussed irrelevant excerpts. Switching to a larger local model and tightening the prompt improved faithfulness on this small set. These scores predate the rebuilt 510-contract index. The current retrieval benchmark scores passage matches independently of the generator.
 
 ## Tech stack
 
-- **Orchestration:** LangChain
-- **Vector store:** ChromaDB
-- **Embeddings:** `sentence-transformers/all-MiniLM-L6-v2` (local)
-- **Reranking:** `cross-encoder/ms-marco-MiniLM-L-6-v2` (local)
-- **Generation & judging:** Llama 3.1 8B via Ollama (local)
-- **Evaluation:** Ragas
-- **CI:** GitHub Actions
-- **Demo UI:** Streamlit
+| Component | Implementation |
+|---|---|
+| Retrieval | LangChain, BM25, ChromaDB and Sentence Transformers |
+| Reranking | MiniLM cross-encoder |
+| Generation and evaluation judge | Llama 3.1 8B through Ollama |
+| Evaluation | Ragas, a contract-specific benchmark and GitHub Actions |
+| Interfaces | Streamlit and MCP over standard input/output |
+| Deployment | Docker and Docker Compose |
 
 ## Project structure
 
-- Ingest.py # Chunk CUAD contracts, embed, store in ChromaDB
-- retrieval.py # Hybrid (BM25 + vector) retrieval
-- rerank.py # Cross-encoder reranking
-- generate.py # Citation-enforced answer generation
-- evaluate.py # Ragas evaluation over a local test set
-- eval_ci.py # Same evaluation, run against a small fixture set — used in CI
-- app.py # Streamlit demo UI
-- .github/workflows/ci-eval.yml # CI evaluation gate
+| Files | Purpose |
+|---|---|
+| [Ingest.py](Ingest.py) · [demo.py](demo.py) | Build the persistent index and sample contracts for the demo |
+| [retrieval.py](retrieval.py) · [rerank.py](rerank.py) · [generate.py](generate.py) | Retrieve, rank and answer from numbered excerpts |
+| [app.py](app.py) · [mcp_server.py](mcp_server.py) | Run the web interface or MCP tools |
+| [benchmark/run.py](benchmark/run.py) · [questions.jsonl](benchmark/questions.jsonl) · [corpus.json.gz](benchmark/corpus.json.gz) | Reproduce the 50-question benchmark |
+| [evaluate.py](evaluate.py) · [eval_ci.py](eval_ci.py) · [CI workflow](.github/workflows/ci-eval.yml) | Score model answers locally and in CI |
+| [requirements.txt](requirements.txt) · [Dockerfile](Dockerfile) · [docker-compose.yml](docker-compose.yml) | Install dependencies and start the services |
 
-  ## Running it locally
+## Running locally
 
-```bash
-pip install -r requirements.txt
+### Start the 40-contract demo
 
-# Pull local models (one-time)
+The demo includes [40 contracts](demo_contracts/) and builds an in-memory index at startup. It requires Python, [Ollama](https://ollama.com/) and the project dependencies. The first run downloads model weights. No hosted model API key is required.
+
+Run the following from the repository root in PowerShell. Python 3.11 matches the CI workflow.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ollama pull llama3.1:8b
-
-# Build the index (downloads CUAD separately — see data/cuad/)
-python Ingest.py
-
-# Try the pipeline
-python generate.py
-
-# Run the evaluation gate
-python evaluate.py
-
-# Launch the demo UI
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
+Open [localhost:8501](http://localhost:8501) and try the Airspan question above. Expand the cited source to check section 13.1. Include the company and agreement in your question because several contracts can contain similar clauses.
+
+If Ollama reports a missing model, run `ollama list` against the server used by the app and confirm that `llama3.1:8b` appears. If the server is offline, start the Ollama application or run `ollama serve` in a separate terminal.
+
+### Build the full 510-contract index
+
+The [MCP server](mcp_server.py), [retrieval module](retrieval.py) and [local Ragas evaluation](evaluate.py) use a persistent Chroma collection named `cuad_contracts`. The Streamlit demo and retrieval benchmark each build a separate index.
+
+Download [CUAD v1](https://zenodo.org/records/4595826) and arrange the extracted files as follows.
+
+```text
+data/cuad/
+├── master_clauses.csv
+└── full_contract_txt/
+    └── *.txt
+```
+
+```powershell
+python Ingest.py --check-only
+python Ingest.py
+
+# Try two sample questions against the persistent index
+python generate.py
+```
+
+[Ingest.py](Ingest.py) normalizes filenames, parses the CSV lists of annotated excerpts and locates exact spans for governing law, termination for convenience, non-compete and liability caps. It splits remaining text into chunks of up to 1,200 characters with 100 characters of overlap, then removes exact duplicates within each contract.
+
+| Latest local index | Count |
+|---|---:|
+| Contract files matched to CSV rows | 510/510 |
+| Distinct labeled passages | 1,426 |
+| Other text passages | 30,779 |
+| **Total indexed passages** | **32,205** |
+
+The check-only command prepares chunks without writing embeddings. A regular run adds missing IDs under `chroma_db/`. When changing chunking rules, build in a fresh database directory to avoid retaining older passages. [demo.py](demo.py) can recreate the 40-file sample from the full text directory using seed 42.
+
+## Reproduce the evaluation
+
+### Retrieval and abstention
+
+Keep [the compressed corpus](benchmark/corpus.json.gz) beside [the question file](benchmark/questions.jsonl). Run these commands from the repository root.
+
+```powershell
+# Check the question set and evidence offsets using standard Python
+python benchmark/run.py --validate
+
+# Compare the three retrieval methods and save a fresh trace
+python benchmark/run.py --out retrieval-local.json
+
+# Also generate answers and count explicit refusals
+python benchmark/run.py --model llama3.1:8b --out answers-local.json
+```
+
+The optional generation run counts the prescribed refusal separately for answerable and unanswerable questions. A model that declines every question would score well on the negatives and poorly on the positives. Review free-form answers alongside the counts because the automatic check looks for a specific sentence.
+
+To compare labels with the original annotations, extract `test.json` from the [Atticus Project archive](https://github.com/TheAtticusProject/cuad/blob/main/data.zip) and run `python benchmark/run.py --validate --source path/to/test.json`.
+
+### Answer quality and CI
+
+| Check | Inputs | What it measures |
+|---|---|---|
+| [Local evaluation](evaluate.py) · `python evaluate.py` | Eight questions over the full index | Ragas faithfulness and answer relevancy |
+| [CI evaluation](eval_ci.py) · `python eval_ci.py` | Four questions over four small fixtures | A check of the retrieval and generation pipeline against fixed thresholds |
+
+Both scripts use Llama 3.1 8B for generation and judging. They require mean faithfulness of at least **0.70** and answer relevancy of at least **0.60**. The local run also fails if more than 25% of scores for either metric are missing. CI allows up to two missing metric values in total. [GitHub Actions](.github/workflows/ci-eval.yml) runs the fixture check on pushes and pull requests targeting `master`.
+
+## Running with Docker Compose
+
+The [Compose configuration](docker-compose.yml) requests an NVIDIA GPU for Ollama and exposes ports 11434 and 8501. Use the local Python instructions above on a CPU-only host, or remove the GPU reservation before starting Compose. Free port 11434 if a local Ollama instance is already using it.
+
+```powershell
+docker compose up --build -d
+docker compose logs -f app
+```
+
+The [image](Dockerfile) runs Streamlit with CPU PyTorch. Compose pulls `llama3.1:8b` into its own Ollama volume. The app reads the bundled demo contracts. The optional MCP service reads the host’s mounted `chroma_db/` directory.
+
+## MCP server and Claude Desktop
+
+### Run locally
+
+Build the full index first. Start the server from the project root with `python mcp_server.py`. It communicates over standard input and output. An MCP client can call either tool.
+
+| Tool | Returns |
+|---|---|
+| `search_contracts(question, top_k=5)` | Numbered excerpts and filenames, useful for inspecting retrieval |
+| `ask_contract_question(question, top_k=5)` | The model’s answer with prompted citation numbers |
+
+With Node.js available, inspect the tools interactively using `npx @modelcontextprotocol/inspector python mcp_server.py`.
+
+### Run through Docker
+
+```powershell
+docker compose run --rm -T mcp
+```
+
+### Connect Claude Desktop
+
+On Windows, edit `%APPDATA%\Claude\claude_desktop_config.json`. To connect the client, start the Compose stack, build the full index on the host and replace the example path below with the absolute path to the Compose file. Merge the entry into your client's existing MCP configuration.
+
+```json
+{
+  "mcpServers": {
+    "ask-my-docs": {
+      "command": "docker",
+      "args": ["compose", "-f", "C:/path/to/docker-compose.yml", "run", "--rm", "-T", "mcp"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop after saving the configuration. The two tools are available under `ask-my-docs` when the server connects.
+
+## Dataset and attribution
+
+The Atticus Project created the [Contract Understanding Atticus Dataset](https://www.atticusprojectai.org/cuad). The benchmark adapts its test-split text and annotations into contract-specific questions and selected evidence spans. CUAD v1 is distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+Dan Hendrycks, Collin Burns, Anya Chen and Spencer Ball. [CUAD: An Expert-Annotated NLP Dataset for Legal Contract Review](https://arxiv.org/abs/2103.06268), NeurIPS 2021.

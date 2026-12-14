@@ -7,8 +7,8 @@ from langchain_chroma import Chroma
 from langchain_community.retrievers import BM25Retriever
 from langchain_classic.retrievers import EnsembleRetriever
 from langchain_ollama import ChatOllama
-from rerank import RERANK_MODEL, rerank
-from generate import answer_question, OLLAMA_MODEL
+from rerank import RERANK_MODEL
+from generate import answer_with_sources, OLLAMA_MODEL
 from Ingest import chunk_contract, EMBEDDING_MODEL
 
 st.set_page_config(page_title="Ask My Docs — Contract Q&A", page_icon="📄")
@@ -54,13 +54,11 @@ question = st.text_input("Ask a question about the contracts:", placeholder="e.g
 
 if st.button("Ask", type="primary") and question:
     with st.spinner("Retrieving, reranking, and generating an answer..."):
-        candidates = retriever.invoke(question)
-        answer = answer_question(llm, reranker, retriever, question, top_k=5)
+        answer, top_docs = answer_with_sources(llm, reranker, retriever, question, top_k=5)
 
     st.subheader("Answer")
     st.write(answer)
     st.subheader("Sources")
-    top_docs = rerank(reranker, question, candidates, top_k=5)
     for i, doc in enumerate(top_docs, start=1):
         with st.expander(f"[{i}] {doc.metadata.get('contract', 'unknown')}"):
             st.write(doc.page_content)

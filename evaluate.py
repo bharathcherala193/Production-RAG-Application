@@ -7,8 +7,8 @@ from ragas.llms import LangchainLLMWrapper
 from ragas.embeddings import LangchainEmbeddingsWrapper
 from ragas.run_config import RunConfig
 from retrieval import build_hybrid_retriever
-from rerank import rerank, RERANK_MODEL
-from generate import answer_question, OLLAMA_MODEL
+from rerank import RERANK_MODEL
+from generate import answer_with_sources, OLLAMA_MODEL
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 JUDGE_MODEL = "llama3.1:8b"
@@ -32,9 +32,7 @@ MAX_FAILURE_RATE = 0.25
 def build_eval_dataset(llm, reranker, retriever) -> EvaluationDataset:
     rows = []
     for question in EVAL_QUESTIONS:
-        candidates = retriever.invoke(question)
-        top_docs = rerank(reranker, question, candidates, top_k=5)
-        answer = answer_question(llm, reranker, retriever, question, top_k=5)
+        answer, top_docs = answer_with_sources(llm, reranker, retriever, question, top_k=5)
 
         rows.append({
             "user_input": question,

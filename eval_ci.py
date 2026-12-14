@@ -10,8 +10,8 @@ from ragas.metrics import Faithfulness, AnswerRelevancy
 from ragas.llms import LangchainLLMWrapper
 from ragas.embeddings import LangchainEmbeddingsWrapper
 from ragas.run_config import RunConfig
-from rerank import rerank, RERANK_MODEL
-from generate import answer_question, OLLAMA_MODEL
+from rerank import RERANK_MODEL
+from generate import answer_with_sources, OLLAMA_MODEL
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 JUDGE_MODEL = "llama3.1:8b"
@@ -46,9 +46,7 @@ def make_retriever():
 def run_pipeline_on_questions(llm, reranker, retriever):
     rows = []
     for question in test_questions:
-        found = retriever.invoke(question)
-        top_docs = rerank(reranker, question, found, top_k=4)
-        answer = answer_question(llm, reranker, retriever, question, top_k=4)
+        answer, top_docs = answer_with_sources(llm, reranker, retriever, question, top_k=4)
 
         rows.append({
             "user_input": question,
