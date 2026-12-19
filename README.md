@@ -1,6 +1,6 @@
 # Ask My Docs — Production RAG over Legal Contracts
 
-[▶ Demo](https://drive.google.com/file/d/1S834Bga_8R2A6KDMbkVFhmZ3A75v7Mlg/view?usp=drive_link) ·[🚀 Interactive Demo](https://huggingface.co/spaces/bharathcherala193/ask-my-docs) . [Benchmark questions](benchmark/questions.jsonl) · [Retrieval results](retrieval-results.json)
+[▶ Demo](https://drive.google.com/file/d/1S834Bga_8R2A6KDMbkVFhmZ3A75v7Mlg/view?usp=drive_link) ·[ Interactive Demo](https://huggingface.co/spaces/bharathcherala193/ask-my-docs) . [Benchmark questions](benchmark/questions.jsonl) · [Retrieval results](retrieval-results.json)
 
 [![CI](https://github.com/bharathcherala193/Production-RAG-Application/actions/workflows/ci-eval.yml/badge.svg)](https://github.com/bharathcherala193/Production-RAG-Application/actions/workflows/ci-eval.yml)
 
